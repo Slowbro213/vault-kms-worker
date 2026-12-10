@@ -16,10 +16,10 @@ What it gives you, compared with Shamir unseal keys typed in by hand:
   not enough; the attacker must also be able to call the Worker.
 - **Kill switch.** Deleting the Worker, or rotating `ACCESS_KEY_ID`/`SECRET_ACCESS_KEY`, stops
   every future unseal immediately. A stolen copy of the cluster's disks becomes useless.
-- **Audit trail.** Every successful `Encrypt`/`Decrypt`, and every request that presents the
-  right access key ID with a bad signature, is posted to Discord (when `DISCORD_WEBHOOK_URL` is
-  set) and logged to Workers Logs. Decrypts happen only when a Vault pod starts, so an
-  unexpected one means something is wrong.
+- **Audit trail.** Every request is logged to Workers Logs as structured JSON: operation,
+  outcome, caller IP and country. Failed signatures that present the right access key ID are
+  flagged `knownAccessKey: true`. Decrypts happen only when a Vault pod starts, so an unexpected
+  one means something is wrong.
 
 What it does not protect against:
 
@@ -77,7 +77,7 @@ umask 077
   echo "MASTER_KEYS=1:$(head -c 32 /dev/urandom | base64)"
 } > secrets.env      # back MASTER_KEYS up now, then delete this file
 
-# 2. Upload them as Worker secrets (optionally add DISCORD_WEBHOOK_URL).
+# 2. Upload them as Worker secrets.
 npx wrangler secret bulk secrets.env   # accepts .env format
 npx wrangler deploy
 ```

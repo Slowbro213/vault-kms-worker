@@ -31,7 +31,7 @@ interface Caller {
 }
 
 export default {
-  async fetch(request, env, ctx): Promise<Response> {
+  async fetch(request, env): Promise<Response> {
     const caller: Caller = {
       ip: request.headers.get("cf-connecting-ip") ?? "unknown",
       country: String(request.cf?.country ?? "??"),
@@ -59,18 +59,17 @@ export default {
       const input = parseJson(body);
       const output = await dispatch(operation, input, env);
       log("info", { operation, ok: true, ...caller });
-      if (operation === "Encrypt" || operation === "Decrypt") {
-        ctx.waitUntil(notify(env, `:unlock: \`${operation}\` succeeded from ${caller.ip} (${caller.country})`));
-      }
       return json(200, output);
     } catch (err) {
       if (err instanceof AuthError) {
-        log("warn", { operation, ok: false, error: err.type, message: err.message, ...caller });
-        if (err.knownAccessKey) {
-          ctx.waitUntil(
-            notify(env, `:rotating_light: \`${operation}\` rejected (${err.type}: ${err.message}) from ${caller.ip} (${caller.country})`),
-          );
-        }
+        log("warn", {
+          operation,
+          ok: false,
+          error: err.type,
+          message: err.message,
+          knownAccessKey: err.knownAccessKey,
+          ...caller,
+        });
         return awsError(400, err.type, err.message);
       }
       if (err instanceof KmsError) {
@@ -248,23 +247,5 @@ function log(level: "info" | "warn" | "error", fields: Record<string, unknown>):
     console.warn(line);
   } else {
     console.log(line);
-  }
-}
-
-async function notify(env: Env, content: string): Promise<void> {
-  if (!env.DISCORD_WEBHOOK_URL) {
-    return;
-  }
-  try {
-    const res = await fetch(env.DISCORD_WEBHOOK_URL, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ username: "vault-kms", content, allowed_mentions: { parse: [] } }),
-    });
-    if (!res.ok) {
-      log("error", { operation: "notify", ok: false, status: res.status });
-    }
-  } catch (err) {
-    log("error", { operation: "notify", ok: false, error: err instanceof Error ? err.message : String(err) });
   }
 }

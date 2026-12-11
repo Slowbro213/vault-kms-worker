@@ -39,7 +39,7 @@ v1() { VAULT_ADDR=http://127.0.0.1:8200 "$V" "$@"; }
 v2() { VAULT_ADDR=http://127.0.0.1:8210 "$V" "$@"; }
 st() { VAULT_ADDR=http://127.0.0.1:$1 "$V" status -format=json | python3 -c "$STATUS_PY" || true; }
 
-(cd "$W" && npx wrangler dev --port 8787 --env-file .dev.vars.example >$R/wrangler.log 2>&1 & echo $! > $R/wrangler.pid)
+(cd "$W" && npx wrangler dev --infer-origin-from-routes=false --port 8787 --env-file .dev.vars.example >$R/wrangler.log 2>&1 & echo $! > $R/wrangler.pid)
 trap 'for f in n1 n2; do [[ -f $R/$f.pid ]] && kill $(cat $R/$f.pid) 2>/dev/null; done; pkill -P $(cat $R/wrangler.pid) 2>/dev/null; kill $(cat $R/wrangler.pid) 2>/dev/null; rm -rf "$R"; true' EXIT
 for _ in $(seq 60); do [[ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/)" == 404 ]] && break; sleep 1; done
 

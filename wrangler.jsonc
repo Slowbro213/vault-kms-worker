@@ -3,7 +3,8 @@
   "name": "vault-kms",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-10",
-  "workers_dev": true,
+  "workers_dev": false,
+  "routes": [{ "pattern": "kms.thanaspapa.com", "custom_domain": true }],
   "preview_urls": false,
   "vars": {
     "KEY_ID": "018bba0f-dea2-4258-9515-f3b5b71e0519",

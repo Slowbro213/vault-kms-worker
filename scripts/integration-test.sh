@@ -14,7 +14,7 @@ if [[ -z "${KMS_ENDPOINT:-}" ]]; then
   log_file="$(mktemp)"
   trap 'kill "${dev_pid:-}" 2>/dev/null || true; rm -f "$vars_file" "$log_file"' EXIT
   cp .dev.vars.example "$vars_file"
-  npx wrangler dev --port "$port" --env-file "$vars_file" >"$log_file" 2>&1 &
+  npx wrangler dev --infer-origin-from-routes=false --port "$port" --env-file "$vars_file" >"$log_file" 2>&1 &
   dev_pid=$!
   for _ in $(seq 1 60); do
     [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/")" == 404 ]] && break

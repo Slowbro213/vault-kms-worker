@@ -21,6 +21,9 @@ What it gives you, compared with Shamir unseal keys typed in by hand:
   flagged `knownAccessKey: true`. Decrypts happen only when a Vault pod starts, so an unexpected
   one means something is wrong.
 
+- **Edge filter.** The Worker serves only on a custom domain (`kms.thanaspapa.com`) with
+  `workers.dev` disabled, so the zone's WAF sees every request. See [Edge rules](#edge-rules).
+
 What it does not protect against:
 
 - Someone with root on a node at the same time as the Worker is live. They hold the access key
@@ -46,7 +49,8 @@ authorise `generate-root` and similar operations, but **cannot unseal Vault**. I
 
 The Worker holds no state besides its secrets. If Cloudflare or the account is unavailable, run
 the same code anywhere with the same `ACCESS_KEY_ID`, `SECRET_ACCESS_KEY`, `MASTER_KEYS`,
-`KEY_ID` and `REGION`. For example, run `npx wrangler dev --ip 0.0.0.0` on a machine the
+`KEY_ID` and `REGION`. For example, run
+`npx wrangler dev --ip 0.0.0.0 --infer-origin-from-routes=false` on a machine the
 cluster can reach, or deploy it to another Cloudflare account. Then point Vault's seal
 `endpoint` at it.
 
@@ -92,9 +96,28 @@ environment variables, not in the config file:
 seal "awskms" {
   region     = "us-east-1"
   kms_key_id = "018bba0f-dea2-4258-9515-f3b5b71e0519"
-  endpoint   = "https://vault-kms.<subdomain>.workers.dev"
+  endpoint   = "https://kms.thanaspapa.com"
 }
 ```
+
+## Edge rules
+
+The `thanaspapa.com` zone has two rules for `kms.thanaspapa.com` (Security → WAF), both on the
+Free plan:
+
+- **Custom rule, block** anything that is not `POST /` with an `X-Amz-Target` of
+  `TrentService.DescribeKey`, `Encrypt` or `Decrypt` and an `Authorization` header starting
+  `AWS4-HMAC-SHA256 Credential=<ACCESS_KEY_ID>/`. Scanners and foreign keys get a 403 from
+  Cloudflare and never invoke the Worker. The WAF can only match strings (HMAC validation in
+  rules needs Pro or above), so the signature itself is still checked only by the Worker.
+- **Rate limit**: 20 requests per 10 s per IP, blocked for 10 s. Vault sends a handful of
+  requests at startup and an Encrypt+Decrypt health check every 10 minutes.
+
+When rotating credentials, add the new access key ID to the custom rule **before** switching
+Vault to it, or Vault's requests are blocked at the edge.
+
+`workers_dev` must stay `false`; otherwise `*.workers.dev` reaches the Worker without passing
+through the zone's rules.
 
 ## Migrating an HA raft cluster from Shamir
 
@@ -117,10 +140,16 @@ requests to check expiry, body and target tampering, and key mismatches.
 
 ```sh
 npm test                                         # local wrangler dev + go test
-KMS_ENDPOINT=https://vault-kms.<subdomain>.workers.dev \
+KMS_ENDPOINT=https://kms.thanaspapa.com KMS_EDGE_FILTERED=1 \
 KMS_ACCESS_KEY_ID=... KMS_SECRET_ACCESS_KEY=... npm test   # against a deployment
 scripts/rehearse-seal-migration.sh /path/to/vault           # full migration rehearsal
 ```
 
 On NixOS the npm `workerd` binary won't start. Run
 `export MINIFLARE_WORKERD_PATH="$(scripts/nixos-workerd.sh)"` first.
+
+`KMS_EDGE_FILTERED=1` lets the negative cases the WAF rule catches first (unknown operation,
+unknown access key, missing `Authorization`, query string) pass on Cloudflare's 403.
+
+Local `wrangler dev` runs with `--infer-origin-from-routes=false`. Without it, wrangler
+rewrites the request's host to the custom domain and every SigV4 signature fails.

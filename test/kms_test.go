@@ -19,12 +19,16 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	wrapping "github.com/hashicorp/go-kms-wrapping/v2"
 	"github.com/hashicorp/go-kms-wrapping/wrappers/awskms/v2"
 )
 
 type env struct {
 	endpoint, accessKey, secretKey, keyID, region string
+	// edgeFiltered is set when the endpoint sits behind the Cloudflare WAF rule, which answers
+	// malformed or foreign-key requests with 403 before they reach the Worker.
+	edgeFiltered bool
 }
 
 func loadEnv(t *testing.T) env {
@@ -35,6 +39,8 @@ func loadEnv(t *testing.T) env {
 		secretKey: os.Getenv("KMS_SECRET_ACCESS_KEY"),
 		keyID:     os.Getenv("KMS_KEY_ID"),
 		region:    os.Getenv("KMS_REGION"),
+
+		edgeFiltered: os.Getenv("KMS_EDGE_FILTERED") == "1",
 	}
 	if e.endpoint == "" || e.accessKey == "" || e.secretKey == "" || e.keyID == "" || e.region == "" {
 		t.Skip("KMS_ENDPOINT, KMS_ACCESS_KEY_ID, KMS_SECRET_ACCESS_KEY, KMS_KEY_ID and KMS_REGION must be set")
@@ -53,6 +59,18 @@ func (e env) client(accessKey, secretKey string) *kms.Client {
 
 func (e env) arn() string {
 	return "arn:aws:kms:" + e.region + ":000000000000:key/" + e.keyID
+}
+
+func (e env) edgeBlocked(status int) bool {
+	return e.edgeFiltered && status == http.StatusForbidden
+}
+
+func httpStatus(err error) int {
+	var resErr *smithyhttp.ResponseError
+	if errors.As(err, &resErr) {
+		return resErr.HTTPStatusCode()
+	}
+	return 0
 }
 
 func errorCode(err error) string {
@@ -131,6 +149,7 @@ func TestKmsSemantics(t *testing.T) {
 		name string
 		call func() error
 		want string
+		edge bool // rejected by the WAF rule when edgeFiltered
 	}{
 		{"wrong context", func() error {
 			_, err := c.Decrypt(ctx, &kms.DecryptInput{
@@ -138,46 +157,50 @@ func TestKmsSemantics(t *testing.T) {
 				EncryptionContext: map[string]string{"purpose": "other", "a": "b"},
 			})
 			return err
-		}, "InvalidCiphertextException"},
+		}, "InvalidCiphertextException", false},
 		{"missing context", func() error {
 			_, err := c.Decrypt(ctx, &kms.DecryptInput{CiphertextBlob: out.CiphertextBlob})
 			return err
-		}, "InvalidCiphertextException"},
+		}, "InvalidCiphertextException", false},
 		{"wrong key on decrypt", func() error {
 			_, err := c.Decrypt(ctx, &kms.DecryptInput{
 				CiphertextBlob: out.CiphertextBlob,
 				KeyId:          aws.String("00000000-0000-0000-0000-000000000000"),
 			})
 			return err
-		}, "IncorrectKeyException"},
+		}, "IncorrectKeyException", false},
 		{"unknown key on describe", func() error {
 			_, err := c.DescribeKey(ctx, &kms.DescribeKeyInput{KeyId: aws.String("alias/nope")})
 			return err
-		}, "NotFoundException"},
+		}, "NotFoundException", false},
 		{"unknown key on encrypt", func() error {
 			_, err := c.Encrypt(ctx, &kms.EncryptInput{KeyId: aws.String("nope"), Plaintext: []byte("x")})
 			return err
-		}, "NotFoundException"},
+		}, "NotFoundException", false},
 		{"oversized plaintext", func() error {
 			_, err := c.Encrypt(ctx, &kms.EncryptInput{KeyId: aws.String(e.keyID), Plaintext: make([]byte, 4097)})
 			return err
-		}, "ValidationException"},
+		}, "ValidationException", false},
 		{"unsupported operation", func() error {
 			_, err := c.ListKeys(ctx, &kms.ListKeysInput{})
 			return err
-		}, "UnknownOperationException"},
+		}, "UnknownOperationException", true},
 		{"wrong secret key", func() error {
 			_, err := e.client(e.accessKey, e.secretKey+"x").DescribeKey(ctx, &kms.DescribeKeyInput{KeyId: aws.String(e.keyID)})
 			return err
-		}, "InvalidSignatureException"},
+		}, "InvalidSignatureException", false},
 		{"unknown access key", func() error {
 			_, err := e.client("AKIAUNKNOWN000000000", e.secretKey).DescribeKey(ctx, &kms.DescribeKeyInput{KeyId: aws.String(e.keyID)})
 			return err
-		}, "UnrecognizedClientException"},
+		}, "UnrecognizedClientException", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := errorCode(tc.call()); got != tc.want {
+			err := tc.call()
+			if tc.edge && e.edgeBlocked(httpStatus(err)) {
+				return
+			}
+			if got := errorCode(err); got != tc.want {
 				t.Fatalf("error code = %q, want %q", got, tc.want)
 			}
 		})
@@ -248,6 +271,9 @@ func TestSignatureEnforcement(t *testing.T) {
 		status, body := send(t, describe, time.Now(), func(r *http.Request) {
 			r.Header.Del("Authorization")
 		})
+		if e.edgeBlocked(status) {
+			return
+		}
 		if status != 400 || !strings.Contains(body, "MissingAuthenticationTokenException") {
 			t.Fatalf("status %d: %s", status, body)
 		}
@@ -256,6 +282,9 @@ func TestSignatureEnforcement(t *testing.T) {
 		status, _ := send(t, describe, time.Now(), func(r *http.Request) {
 			r.URL.RawQuery = "x=1"
 		})
+		if e.edgeBlocked(status) {
+			return
+		}
 		if status != 404 {
 			t.Fatalf("status %d", status)
 		}
